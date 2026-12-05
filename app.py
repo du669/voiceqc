@@ -67,30 +67,59 @@ PLAY_JS = """
     if (timer) { clearInterval(timer); timer = null; }
     clearMarks();
   }
-  function play(s, e, mark) {
+  // 右下角的小提示：确认点击被收到了；播放失败时显示具体原因（不再无声失败）
+  let toastTimer = null;
+  function toast(msg, bad) {
+    let el = document.getElementById('qc-toast');
+    if (!el) {
+      el = document.createElement('div'); el.id = 'qc-toast';
+      el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:9999;padding:10px 16px;border-radius:10px;' +
+        'font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.15);transition:opacity .2s';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.background = bad ? '#fef2f2' : '#eef2ff';
+    el.style.color = bad ? '#991b1b' : '#3730a3';
+    el.style.border = '1px solid ' + (bad ? '#fca5a5' : '#c7d2fe');
+    el.style.opacity = '1';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.opacity = '0'; }, bad ? 8000 : 1500);
+  }
+  function play(s, e, mark, label) {
     const a = document.getElementById('qc-audio');
-    if (!a || isNaN(s) || isNaN(e)) return;
+    if (!a) { toast('还没有可播放的音频：请先点「开始检测」', true); return; }
+    if (isNaN(s) || isNaN(e)) return;
     stop(a);
+    if (!a.dataset.qcBound) {
+      a.dataset.qcBound = '1';
+      a.addEventListener('error', () => toast('音频无法解码（错误码 ' + (a.error && a.error.code) + '），请重新检测一次', true));
+    }
     const rateEl = document.querySelector('#qc-rate input:checked');
-    a.playbackRate = rateEl ? parseFloat(rateEl.value) : 1.0;
-    a.currentTime = s;
-    if (mark) mark.classList.add('qc-playing');
-    a.play();
-    // timeupdate 事件约 250ms 才触发一次，会播过头；改成每 10ms 检查一次
-    timer = setInterval(function () { if (a.currentTime >= e || a.paused) stop(a); }, 10);
+    const go = function () {
+      a.playbackRate = rateEl ? parseFloat(rateEl.value) : 1.0;
+      a.currentTime = s;
+      if (mark) mark.classList.add('qc-playing');
+      toast('▶ 正在播放 ' + (label || '') + '（' + s.toFixed(2) + '–' + e.toFixed(2) + ' 秒）');
+      const p = a.play();
+      if (p && p.catch) p.catch(err => { stop(a); toast('播放失败：' + err.name + '：' + err.message, true); });
+      // timeupdate 事件约 250ms 才触发一次，会播过头；改成每 10ms 检查一次
+      timer = setInterval(function () { if (a.currentTime >= e) stop(a); }, 10);
+    };
+    // 音频还没加载好时先等元数据，否则跳转位置会被浏览器忽略
+    if (a.readyState >= 1) go(); else { a.addEventListener('loadedmetadata', go, { once: true }); a.load(); }
   }
   document.addEventListener('click', function (ev) {
     const t = ev.target;
     if (!t.closest) return;
     const ch = t.closest('.qc-ch');
-    if (ch) { play(parseFloat(ch.dataset.s), parseFloat(ch.dataset.e), ch); return; }
+    if (ch) { play(parseFloat(ch.dataset.s), parseFloat(ch.dataset.e), ch, '「' + ch.firstChild.textContent + '」'); return; }
     const tbl = t.closest('#qc-table');
     if (!tbl) return;
     if (t.matches('input, textarea') || t.closest('[role=columnheader], th')) return;  // 勾选/编辑/表头不播放
     const row = t.closest('tr, [role=row]');
     if (!row) return;
     const m = row.textContent.match(/▶\\s*([\\d.]+)\\s*[–-]\\s*([\\d.]+)/);
-    if (m) play(parseFloat(m[1]), parseFloat(m[2]), row);
+    if (m) play(parseFloat(m[1]), parseFloat(m[2]), row, '这一处');
   });
 })();
 </script>
