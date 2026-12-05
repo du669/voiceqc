@@ -1,0 +1,18 @@
+# CPU 版 PyTorch（体积小很多）：先装这一行
+#   pip install torch==2.15.0 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
+# 再装其余依赖：
+#   pip install -r requirements.txt
+pronunciada[zh]==1.1.7
+funasr==1.4.29
+modelscope==1.40.3
+gradio==6.33.0
+# gradio 自带的新版 fastapi 与 opentelemetry 不兼容，固定在 0.135
+fastapi==0.135.4
+librosa==1.0.1
+soundfile==0.14.0
+scipy==1.18.1
+numpy==2.5.5
+onnxruntime==1.32.0
+pypinyin==0.55.0
+# 自带 ffmpeg，用来解码 m4a/webm 等格式，服务器不需要另装 ffmpeg
+imageio-ffmpeg==0.8.2

@@ -1,0 +1,15 @@
+[Unit]
+Description=Voice QC (中文/英文语音逐字质检)
+After=network.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=/etc/voiceqc.env
+ExecStart=__APP_DIR__/.venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

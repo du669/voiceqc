@@ -1,0 +1,15 @@
+# 运行环境
+.venv/
+__pycache__/
+*.pyc
+
+# 本地录音和人工标注样本（个人数据，不上传）
+recordings/
+samples/user/
+
+# 本地工具配置
+.claude/
+
+# 临时文件
+*.tmp
+*.log
