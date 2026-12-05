@@ -193,11 +193,29 @@ def save_recording(path):
     return gr.update(value=dst, visible=True, label=f"⬇ 下载录音（已保存到 recordings/{name}）")
 
 
-def on_audio_in(path):
-    """音频框收到文件：如果是自带录音器录的（文件名以「录音_」开头），保存并给出下载按钮。"""
-    if path and os.path.basename(path).startswith("录音_"):
-        return save_recording(path)
-    return gr.update(visible=False)
+def _fresh(text, state):
+    """换了新音频：清掉上一次的结果；原文框里如果是上次自动识别填进去的文字，也一起清掉
+    （自己输入/粘贴的原文保留，方便同一段原文录多遍）。"""
+    auto = (state or {}).get("auto_text")
+    keep = text if not (auto and (text or "").strip() == auto.strip()) else ""
+    # 结果清空，但保留"哪段原文是自动填的"这条记录：换音频时「清除旧音频」和「放入新音频」
+    # 两个事件先后触发，第二个事件也要能认出并清掉它
+    return keep, EMPTY, "", [], ({"auto_text": auto} if auto else None)
+
+
+def on_audio_in(path, text, state):
+    """音频框收到文件（录音或上传）：清掉旧结果；如果是自带录音器录的，保存并给出下载按钮。"""
+    dl = save_recording(path) if path and os.path.basename(path).startswith("录音_")         else gr.update(visible=False)
+    return (dl, *_fresh(text, state))
+
+
+def on_audio_clear(text, state):
+    return (gr.update(visible=False), *_fresh(text, state))
+
+
+def reset_all():
+    """「清除，重新开始」：音频、原文、结果、报告、明细全部清空。"""
+    return None, gr.update(visible=False), "", EMPTY, "", [], None
 
 
 RECORDER = """
@@ -230,7 +248,8 @@ def run(lang, audio, text, use_asr, pron_sens, strictness, sib, noise):
     cands = candidates(r)
     chosen = default_choice(cands)
     new_text = r.script if r.auto_script else text   # 自动识别的原文填回原文框，可改正后再检测
-    state = {"r": r, "cands": cands, "uri": uri}
+    state = {"r": r, "cands": cands, "uri": uri,
+             "auto_text": new_text if r.auto_script else None}   # 记住哪些原文是自动填的
     return (char_html(r, uri, chosen), sop_text(r, chosen), issue_rows(r, cands, chosen),
             new_text, state)
 
@@ -241,7 +260,7 @@ def _row_key(row) -> str:
 
 def regen(table, state):
     """勾选/取消勾选、或修改英文表述后，重新生成报告。"""
-    if not state:
+    if not state or "r" not in state:
         return gr.update(), gr.update()
     r, cands = state["r"], state["cands"]
     rows = table.values.tolist() if hasattr(table, "values") else (table or [])
@@ -352,6 +371,7 @@ with gr.Blocks(title="语音逐字质检") as demo:
                 sib = gr.Slider(0.04, 0.4, 0.12, step=0.01, label="尖锐阈值（越小越敏感）")
                 noise = gr.Slider(0.05, 0.5, 0.20, step=0.01, label="噪音阈值（越小越敏感）")
             btn = gr.Button("开始检测", variant="primary", elem_id="qc-run")
+            reset = gr.Button("🔄 清除，重新开始", variant="secondary", size="sm")
             with gr.Accordion("📂 示例音频", open=False):
                 _demo_text = "我们今天去银行办理业务，天气很好，大家都很开心。"
                 gr.Examples(
@@ -387,8 +407,10 @@ with gr.Blocks(title="语音逐字质检") as demo:
             static_columns=[1, 2, 3, 4, 5, 6, 7], wrap=True, elem_id="qc-table", show_label=False,
             column_widths=["7%", "11%", "8%", "6%", "6%", "24%", "8%", "7%", "23%"])
 
-    audio.upload(on_audio_in, audio, rec_dl)
-    audio.clear(lambda: gr.update(visible=False), None, rec_dl)
+    fresh_out = [text, chars, sop, table, state]
+    audio.upload(on_audio_in, [audio, text, state], [rec_dl, *fresh_out])
+    audio.clear(on_audio_clear, [text, state], [rec_dl, *fresh_out])
+    reset.click(reset_all, None, [audio, rec_dl, *fresh_out])
     def on_lang(l):
         if l == "English":
             return (gr.update(value='<div class="qc-step"><b>2</b>原文（英文强烈建议填写）</div>'),
