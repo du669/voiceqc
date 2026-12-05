@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # 需要 root 权限的一次性设置。请在服务器上手动运行（会提示输入 sudo 密码）：
-#   sudo bash /opt/claude-app/app/deploy/root_setup.sh 你的域名
-# 例如：sudo bash /opt/claude-app/app/deploy/root_setup.sh qc.lemonice.cn
+#   挂在已有网站的子路径下（推荐，不用新域名、不用新证书）：
+#     sudo bash /opt/claude-app/app/deploy/root_setup.sh tripmanager.cn/qc
+#   或用单独的域名：
+#     sudo bash /opt/claude-app/app/deploy/root_setup.sh qc.example.com
 #
 # 它只做 5 件事，不删除任何东西：
 #   1. 加 4GB 交换空间（swap），防止内存短暂冲高时进程被系统杀掉
 #   2. 暂停 trip-backend 服务和 kds-demo 容器（只是停止 + 取消开机自启，文件都在，可随时恢复）
 #   3. 把语音质检注册为系统服务（开机自启、崩溃自动重启、限制最多用 3GB 内存）
-#   4. 新增一个 nginx 站点配置（不改动已有站点）
-#   5. 申请 HTTPS 证书（Let's Encrypt，会让你确认服务条款）
+#   4. nginx：子路径模式——新建 /etc/nginx/snippets/voiceqc.conf，并在该站点配置里加一行 include
+#      （改之前先备份，nginx 自检不通过会自动还原）；单独域名模式——新增一个站点配置
+#   5. 单独域名模式才需要：申请 HTTPS 证书（子路径模式沿用该站点已有的证书）
 set -euo pipefail
 
-DOMAIN="${1:-}"
+TARGET="${1:-}"
+DOMAIN="${TARGET%%/*}"                       # tripmanager.cn/qc → tripmanager.cn
+SUBPATH=""; [ "$TARGET" != "$DOMAIN" ] && SUBPATH="/${TARGET#*/}"   # → /qc
 APP=/opt/claude-app/app
 [ "$(id -u)" = 0 ] || { echo "请用 sudo 运行"; exit 1; }
 [ -n "$DOMAIN" ] || { echo "用法：sudo bash $0 你的域名（需先把域名解析到本机 IP）"; exit 1; }
@@ -45,6 +50,7 @@ QC_HOST=127.0.0.1
 QC_PORT=7860
 QC_USERS=admin:$PASS
 QC_SINGLE_ASR=1
+QC_ROOT_PATH=$SUBPATH
 OMP_NUM_THREADS=4
 MODELSCOPE_CACHE=/home/deploy/.cache/modelscope
 EOF
@@ -73,16 +79,38 @@ systemctl daemon-reload
 systemctl enable --now voiceqc
 sleep 3; systemctl --no-pager --lines=0 status voiceqc | head -3
 
-echo "== 4/5 nginx 站点 $DOMAIN"
-sed "s#__DOMAIN__#$DOMAIN#g" "$APP/deploy/nginx.conf" > /etc/nginx/sites-available/voiceqc
-ln -sf /etc/nginx/sites-available/voiceqc /etc/nginx/sites-enabled/voiceqc
-nginx -t && systemctl reload nginx
+if [ -n "$SUBPATH" ]; then
+  echo "== 4/5 nginx：挂到 https://$DOMAIN$SUBPATH"
+  SITE=/etc/nginx/sites-available/$DOMAIN
+  [ -f "$SITE" ] || { echo "找不到 $SITE"; exit 1; }
+  # 确保环境文件里的子路径和这次一致
+  grep -q '^QC_ROOT_PATH=' /etc/voiceqc.env && sed -i "s#^QC_ROOT_PATH=.*#QC_ROOT_PATH=$SUBPATH#" /etc/voiceqc.env     || echo "QC_ROOT_PATH=$SUBPATH" >> /etc/voiceqc.env
+  systemctl restart voiceqc
+  sed "s#/qc#$SUBPATH#g" "$APP/deploy/nginx_qc_location.conf" > /etc/nginx/snippets/voiceqc.conf
+  if ! grep -q 'snippets/voiceqc.conf' "$SITE"; then
+    cp -a "$SITE" "$SITE.bak.$(date +%Y%m%d%H%M%S)"
+    # 加在带证书的 443 server 块里（第一个 ssl_certificate 行之前）；cat > 写回以保留原文件属性
+    awk '!d && /ssl_certificate /{print "    include /etc/nginx/snippets/voiceqc.conf;"; d=1} {print}' "$SITE" > /tmp/voiceqc_site.tmp
+    cat /tmp/voiceqc_site.tmp > "$SITE"; rm -f /tmp/voiceqc_site.tmp
+  fi
+  if nginx -t; then
+    systemctl reload nginx
+  else
+    echo "nginx 自检失败，还原配置"; BAK=$(ls -t "$SITE".bak.* | head -1); cp -a "$BAK" "$SITE"
+    rm -f /etc/nginx/snippets/voiceqc.conf; nginx -t && systemctl reload nginx; exit 1
+  fi
+else
+  echo "== 4/5 nginx 站点 $DOMAIN"
+  sed "s#__DOMAIN__#$DOMAIN#g" "$APP/deploy/nginx.conf" > /etc/nginx/sites-available/voiceqc
+  ln -sf /etc/nginx/sites-available/voiceqc /etc/nginx/sites-enabled/voiceqc
+  nginx -t && systemctl reload nginx
 
-echo "== 5/5 HTTPS 证书"
-command -v certbot >/dev/null || apt-get install -y certbot python3-certbot-nginx
-certbot --nginx -d "$DOMAIN" --redirect
+  echo "== 5/5 HTTPS 证书"
+  command -v certbot >/dev/null || apt-get install -y certbot python3-certbot-nginx
+  certbot --nginx -d "$DOMAIN" --redirect
+fi
 
 echo
-echo "完成：https://$DOMAIN"
+echo "完成：https://$DOMAIN$SUBPATH/"
 echo "恢复其它项目：sudo systemctl enable --now trip-backend"
 [ -f /opt/claude-app/paused_container.txt ] && echo "             sudo docker update --restart=unless-stopped $(cat /opt/claude-app/paused_container.txt) && sudo docker start $(cat /opt/claude-app/paused_container.txt)"
