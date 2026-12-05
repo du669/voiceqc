@@ -265,15 +265,25 @@ def analyze(audio_path: str, script: str, use_asr: bool = True,
     try:
         warns: list[str] = []
         # ---- 0. 识别：自动生成原文 / 裁掉没读的原文 / 交叉验证 ----
-        heard = asr.recognize(wav16, device=device)
-        heard_chars = [h[0] for h in heard]
         auto = not (script or "").strip()
         alt_text = ""
-        if auto:
+        if asr.SINGLE_ASR:
+            # 省内存模式（小内存服务器）：只用 SenseVoice 一个识别模型（中英文共用），不加载 Paraformer。
+            # 不需要识别模型给的时间戳：时间都来自 Pronunciada 的对齐
+            sv = asr.recognize_alt(wav16, device=device)
+            heard = [(ch, None, None) for ch in asr.clean_chars(asr.normalize_text(sv))]
+            heard_chars = [h[0] for h in heard]
+            if auto:
+                script = sv
+        else:
+            heard = asr.recognize(wav16, device=device)
+            heard_chars = [h[0] for h in heard]
+        if auto and not asr.SINGLE_ASR:
             # 两个识别模型都跑：SenseVoice 文字准确率更高，作为原文；Paraformer 的结果用来找分歧
             sv = asr.recognize_alt(wav16, device=device)   # 没装 SenseVoice 时为空
             script = sv or "".join(heard_chars)
             alt_text = "".join(heard_chars) if sv else ""
+        if auto:
             if not script:
                 raise ValueError("没有识别出任何文字，请确认音频里有中文语音")
         script = asr.normalize_text(script)
@@ -395,7 +405,9 @@ def analyze(audio_path: str, script: str, use_asr: bool = True,
                         c.asr_char = hc
             for pos_, hc, j in inserts:
                 filler = hc in _INTERJECTIONS
-                report_issues.append(Issue(heard[j][1], "extra", 0.35 if filler else 0.6,
+                # 有识别时间戳就用；省内存模式下没有，用插入位置后面那个字的时间
+                t_ins = heard[j][1] if heard[j][1] is not None else chars[min(pos_, len(chars) - 1)].start
+                report_issues.append(Issue(t_ins, "extra", 0.35 if filler else 0.6,
                                            f"多读「{hc}」", cat="extra", extra={"heard_char": hc}))
         if auto and alt_text:
             # 两个识别模型意见不一致的地方：要么识别出错，要么发音本身就含糊

@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from functools import lru_cache
 
 from pypinyin import Style, lazy_pinyin
+
+# 省内存模式：只用 SenseVoice 一个识别模型（中英文共用），不加载 Paraformer（约省 1GB 内存）。
+# 小内存服务器上设环境变量 QC_SINGLE_ASR=1
+SINGLE_ASR = os.environ.get("QC_SINGLE_ASR", "0") == "1"
 
 _KEEP = re.compile(r"[一-鿿A-Za-z0-9]")
 
